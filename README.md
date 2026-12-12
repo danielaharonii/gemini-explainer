@@ -74,7 +74,7 @@ usage: explainer [-h] [-o OUTPUT_DIR] [-m MODEL] [-t TIMEOUT] [-c CONCURRENCY] [
 
   pptx_path                 path to the .pptx presentation
   -o, --output-dir DIR      folder for the output JSON (default: next to the presentation)
-  -m, --model MODEL         Gemini model name (default: $GEMINI_MODEL or gemini-flash-latest)
+  -m, --model MODEL         Gemini model name (default: $GEMINI_MODEL or gemini-3.5-flash-lite)
   -t, --timeout SECONDS     timeout for a single API request (default: 60)
   -c, --concurrency N       maximum number of concurrent API requests (default: 5)
   -r, --retries N           retries per slide on timeouts, 429s and server errors (default: 3)
@@ -124,7 +124,7 @@ The rest of the presentation is still processed.
 - **SDK** — the assignment mentions `google-generativeai`; Google has since deprecated that
   package in favour of the official [`google-genai`](https://pypi.org/project/google-genai/) SDK,
   which is what this project uses. Likewise, the `gemini-pro` model has been retired, so the
-  default is `gemini-flash-latest` (override with `--model` or `GEMINI_MODEL`).
+  default is `gemini-3.5-flash-lite` (override with `--model` or `GEMINI_MODEL`).
 - **Testability** — the Gemini client is injected into `GeminiExplainer`, so tests can replace
   it with a fake and run offline.
 

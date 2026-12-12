@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 API_KEY_ENV_VAR = "GEMINI_API_KEY"
 MODEL_ENV_VAR = "GEMINI_MODEL"
-DEFAULT_MODEL = "gemini-flash-latest"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 RATE_LIMIT_STATUS = 429
 RETRYABLE_STATUS_CODES = frozenset({RATE_LIMIT_STATUS, 500, 503, 504})
