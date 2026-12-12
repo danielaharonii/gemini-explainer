@@ -2,6 +2,9 @@
 
 Explains PowerPoint presentations slide by slide using Google's **Gemini** model.
 
+- **Name:** Daniel Aharoni
+- **ID:** 211692488
+
 The script reads a `.pptx` file, extracts the text of every slide, asks Gemini to explain
 each slide to a beginner software developer (all slides concurrently, with `asyncio`), and
 saves the explanations to a JSON file with the same name as the presentation.
