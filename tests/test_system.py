@@ -4,7 +4,7 @@
 2. Start the Explainer.
 3. Upload the demo presentation with the Python client (with an email).
 4. Check its status with the Python client, until the explanation is ready -
-   by UID and by filename + email.
+   by UID, by filename + email, and in the user's history.
 
 ``test_end_to_end_with_real_processes`` starts the Web API and the Explainer as
 two separate processes (exactly as a user would) and uses the real Gemini API.
@@ -53,6 +53,9 @@ def _run_through(client: ExplainerClient, processing_timeout: float, poll_interv
 
     by_filename = client.status_by_filename(DEMO_PPTX.name, EMAIL)
     assert by_filename.uid == uid and by_filename.is_done()
+
+    [summary] = client.history(EMAIL)
+    assert summary.uid == uid and summary.is_done()
 
 
 def test_end_to_end_with_fake_gemini(client: ExplainerClient, running_explainer: ExplainerService) -> None:

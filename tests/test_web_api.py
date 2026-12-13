@@ -234,6 +234,41 @@ def test_status_without_enough_parameters_is_400(api: FlaskClient, query: dict) 
     assert "error" in response.get_json()
 
 
+# --- History ------------------------------------------------------------------------------------
+
+def test_history_lists_users_uploads_newest_first(api: FlaskClient, session_factory: sessionmaker) -> None:
+    first = upload_demo(api, "a.pptx", email="student@gmail.com")
+    second = upload_demo(api, "b.pptx", email="student@gmail.com")
+    upload_demo(api, "c.pptx", email="someone.else@gmail.com")
+    set_status(session_factory, uuid.UUID(first), UploadStatus.FAILED, error="Broken file")
+
+    response = api.get("/history", query_string={"email": "student@gmail.com"})
+
+    assert response.status_code == 200
+    history = response.get_json()
+    assert [item["uid"] for item in history] == [second, first]
+    assert history[1]["status"] == "failed" and history[1]["error"] == "Broken file"
+    assert set(history[0]) == {"uid", "status", "filename", "timestamp", "finish_time", "error"}
+
+
+def test_history_accepts_email_in_path(api: FlaskClient) -> None:
+    upload_demo(api, email="student@gmail.com")
+
+    assert len(api.get("/history/student@gmail.com").get_json()) == 1
+
+
+def test_history_of_unknown_email_is_404(api: FlaskClient) -> None:
+    response = api.get("/history", query_string={"email": "nobody@gmail.com"})
+
+    assert response.status_code == 404
+    assert "error" in response.get_json()
+
+
+@pytest.mark.parametrize("query", [{}, {"email": ""}, {"email": "not-an-email"}])
+def test_history_rejects_bad_input(api: FlaskClient, query: dict) -> None:
+    assert api.get("/history", query_string=query).status_code == 400
+
+
 # --- Misc ---------------------------------------------------------------------------------------
 
 def test_unknown_route_returns_json_error(api: FlaskClient) -> None:
