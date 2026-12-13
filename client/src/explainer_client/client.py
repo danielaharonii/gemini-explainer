@@ -11,6 +11,7 @@ from explainer_client.errors import (
     ExplainerClientError,
     UploadFailedError,
     UploadNotFoundError,
+    UserNotFoundError,
 )
 from explainer_client.status import Status
 
@@ -77,6 +78,21 @@ class ExplainerClient:
         return self._get_status(
             "/status", {"filename": filename, "email": email}, f"No upload of '{filename}' found for {email}"
         )
+
+    def history(self, email: str) -> list[Status]:
+        """Summaries of all uploads made with this email, newest first (without explanations).
+
+        Raises:
+            UserNotFoundError: If nothing was ever uploaded with this email.
+            ExplainerClientError: For an invalid email or any other error.
+        """
+        try:
+            data = self._request("GET", "/history", params={"email": email})
+        except ExplainerClientError as error:
+            if error.status_code == 404:
+                raise UserNotFoundError(f"No uploads found for {email}", 404) from error
+            raise
+        return [Status.from_dict(item) for item in data]
 
     def wait_until_done(self, uid: str, timeout: float = 300.0, poll_interval: float = 2.0) -> Status:
         """Poll the status of an upload until it is done.

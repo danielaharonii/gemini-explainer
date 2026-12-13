@@ -5,6 +5,7 @@ from explainer_client.errors import (
     ExplainerClientError,
     UploadFailedError,
     UploadNotFoundError,
+    UserNotFoundError,
 )
 from explainer_client.status import Status
 
@@ -15,5 +16,6 @@ __all__ = [
     "Status",
     "UploadFailedError",
     "UploadNotFoundError",
+    "UserNotFoundError",
 ]
 __version__ = "1.1.0"
