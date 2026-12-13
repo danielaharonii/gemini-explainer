@@ -35,6 +35,12 @@ def test_upload_with_email(client: ExplainerClient, session_factory: sessionmake
         assert upload.user.email == EMAIL
 
 
+def test_upload_with_invalid_email_raises(client: ExplainerClient) -> None:
+    with pytest.raises(ExplainerClientError) as error:
+        client.upload(DEMO_PPTX, email="not-an-email")
+    assert error.value.status_code == 400
+
+
 def test_upload_of_missing_file_raises(client: ExplainerClient, tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         client.upload(tmp_path / "missing.pptx")
