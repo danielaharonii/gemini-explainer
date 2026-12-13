@@ -17,5 +17,9 @@ class UploadNotFoundError(ExplainerClientError):
     """No upload matches the request (unknown UID, or no such filename for that email)."""
 
 
+class UserNotFoundError(ExplainerClientError):
+    """No user with the requested email has uploaded anything."""
+
+
 class UploadFailedError(ExplainerClientError):
     """The Explainer could not process the upload. The message holds the error from the server."""

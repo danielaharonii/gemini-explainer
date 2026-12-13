@@ -15,6 +15,7 @@ from explainer_client import (
     Status,
     UploadFailedError,
     UploadNotFoundError,
+    UserNotFoundError,
 )
 from tests.conftest import DEMO_PPTX, free_port, get_upload, set_status
 
@@ -88,6 +89,21 @@ def test_status_by_unknown_filename_raises(client: ExplainerClient) -> None:
 
     with pytest.raises(UploadNotFoundError):
         client.status_by_filename("other.pptx", EMAIL)
+
+
+def test_history(client: ExplainerClient) -> None:
+    first = client.upload(DEMO_PPTX, email=EMAIL)
+    second = client.upload(DEMO_PPTX, email=EMAIL)
+
+    history = client.history(EMAIL)
+
+    assert [item.uid for item in history] == [second, first]
+    assert all(isinstance(item, Status) and item.is_pending() for item in history)
+
+
+def test_history_of_unknown_email_raises(client: ExplainerClient) -> None:
+    with pytest.raises(UserNotFoundError):
+        client.history("nobody@gmail.com")
 
 
 def test_unreachable_server_raises() -> None:

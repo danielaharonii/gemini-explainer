@@ -4,6 +4,7 @@ Endpoints:
     POST /upload                         upload a .pptx (form field ``file``, optional ``email``) -> {"uid": ...}
     GET  /status/<uid>                   status of an upload (also GET /status?uid=<uid>)
     GET  /status?filename=...&email=...  status of the latest upload with that filename by that user
+    GET  /history?email=...              summary of all uploads of a user (also GET /history/<email>)
     GET  /health                         liveness check
 
 All upload details are read from the DB; only the explanation itself is read
@@ -164,6 +165,30 @@ def create_app(session_factory: sessionmaker | None = None, check_email_delivera
 
         logger.info("Status requested: uid=%s status=%s", body["uid"], body["status"])
         return jsonify(body), 200
+
+    @app.get("/history")
+    @app.get("/history/<email>")
+    def history(email: str | None = None) -> tuple[Response, int]:
+        """Summary of all uploads of a user, newest first."""
+        email = (email or request.args.get("email", "")).strip()
+        if not email:
+            return _error("Provide an 'email' parameter.", 400)
+        try:
+            email = validate_email(email, check_deliverability=False)
+        except InvalidEmailError as error:
+            return _error(f"Invalid email: {error}", 400)
+
+        with session_factory() as session:
+            user = session.scalar(select(User).where(User.email == email))
+            if user is None:
+                return _error(f"No uploads found for {email}.", 404)
+            uploads = session.scalars(
+                select(Upload).where(Upload.user_id == user.id).order_by(Upload.upload_time.desc(), Upload.id.desc())
+            )
+            summary = [upload_details(upload) for upload in uploads]
+
+        logger.info("History requested: email=%s uploads=%d", email, len(summary))
+        return jsonify(summary), 200
 
     @app.get("/health")
     def health() -> tuple[Response, int]:
