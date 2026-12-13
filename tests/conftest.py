@@ -162,7 +162,7 @@ def restore_logging() -> Iterator[None]:
 @pytest.fixture
 def web_api_url(session_factory: sessionmaker) -> Iterator[str]:
     """Run the Web API on a free port in a background thread; yields its base URL."""
-    app = create_app(session_factory)
+    app = create_app(session_factory, check_email_deliverability=False)
     server = make_server("127.0.0.1", 0, app, threaded=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

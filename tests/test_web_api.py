@@ -16,7 +16,7 @@ from web_api.app import create_app
 
 @pytest.fixture
 def api(session_factory: sessionmaker) -> FlaskClient:
-    return create_app(session_factory).test_client()
+    return create_app(session_factory, check_email_deliverability=False).test_client()
 
 
 def post_file(api: FlaskClient, content: bytes, filename: str, email: str | None = None):
@@ -84,6 +84,23 @@ def test_uploads_with_same_email_share_one_user(api: FlaskClient, session_factor
     with session_factory() as session:
         user = session.scalar(select(User))
         assert sorted(upload.filename for upload in user.uploads) == ["a.pptx", "b.pptx"]
+
+
+@pytest.mark.parametrize("email", ["not-an-email", "student@", "two@@gmail.com", "a b@gmail.com"])
+def test_upload_rejects_invalid_email(api: FlaskClient, session_factory: sessionmaker, email: str) -> None:
+    response = post_file(api, DEMO_PPTX.read_bytes(), "lecture.pptx", email)
+
+    assert response.status_code == 400
+    assert "Invalid email" in response.get_json()["error"]
+    assert count(session_factory, Upload) == 0
+
+
+def test_upload_rejects_disposable_email(api: FlaskClient, session_factory: sessionmaker) -> None:
+    response = post_file(api, DEMO_PPTX.read_bytes(), "lecture.pptx", "someone@mailinator.com")
+
+    assert response.status_code == 400
+    assert "Disposable" in response.get_json()["error"]
+    assert count(session_factory, User) == 0
 
 
 def test_upload_without_file_is_rejected(api: FlaskClient) -> None:
