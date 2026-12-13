@@ -1,7 +1,9 @@
 """Shared pytest fixtures."""
 
+import asyncio
 import logging
 import shutil
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +11,8 @@ from typing import Iterator
 
 import pytest
 
+from explainer.gemini_client import GeminiExplainer
+from explainer.service import ExplainerService
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEMO_PPTX = PROJECT_ROOT / "demo" / "demo_presentation.pptx"
@@ -72,3 +76,27 @@ def restore_logging() -> Iterator[None]:
             root.removeHandler(handler)
             handler.close()
     root.setLevel(level)
+
+
+@pytest.fixture
+def fake_gemini() -> SimpleNamespace:
+    """A fake Gemini client whose ``aio.models.prompts`` records every request."""
+    return make_fake_client()
+
+
+@pytest.fixture
+def explainer_service(system_dirs: SystemDirs, fake_gemini: SimpleNamespace) -> ExplainerService:
+    """An Explainer service wired to the test folders and a fake Gemini (not started)."""
+    explainer = GeminiExplainer(fake_gemini, max_retries=0)
+    return ExplainerService(explainer, system_dirs.uploads, system_dirs.outputs, poll_interval=0.1)
+
+
+@pytest.fixture
+def running_explainer(explainer_service: ExplainerService) -> Iterator[ExplainerService]:
+    """Run the Explainer service loop in a background thread for the duration of a test."""
+    thread = threading.Thread(target=asyncio.run, args=(explainer_service.run_forever(),), daemon=True)
+    thread.start()
+    yield explainer_service
+    explainer_service.stop()
+    thread.join(timeout=5)
+
