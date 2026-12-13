@@ -7,6 +7,7 @@ import os
 import sys
 from pathlib import Path
 
+from explainer import config
 from explainer.gemini_client import (
     DEFAULT_MODEL,
     MODEL_ENV_VAR,
@@ -79,20 +80,11 @@ def configure_logging(verbose: bool) -> None:
             logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
-def _load_dotenv() -> None:
-    """Load variables from a local .env file, if python-dotenv is installed."""
-    try:
-        from dotenv import load_dotenv
-    except ImportError:
-        return
-    load_dotenv()
-
-
 def main(argv: list[str] | None = None) -> int:
     """Entry point. Returns a process exit code."""
     args = build_parser().parse_args(argv)
     configure_logging(args.verbose)
-    _load_dotenv()
+    config.load_env_file()
 
     try:
         explainer = GeminiExplainer(
