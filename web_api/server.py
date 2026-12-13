@@ -7,7 +7,7 @@ Usage:
 import argparse
 import logging
 
-from web_api import config
+from db import config, create_tables, engine
 from web_api.app import create_app
 from web_api.logging_setup import configure_logging
 
@@ -31,10 +31,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     configure_logging(config.logs_dir(), args.verbose)
 
+    create_tables(engine)
     app = create_app()
     logger.info(
-        "Web API starting on http://%s:%d (uploads=%s, outputs=%s)",
-        args.host, args.port, config.uploads_dir(), config.outputs_dir(),
+        "Web API starting on http://%s:%d (DB=%s, uploads=%s, outputs=%s)",
+        args.host, args.port, config.db_path(), config.uploads_dir(), config.outputs_dir(),
     )
     app.run(host=args.host, port=args.port, debug=False)
     return 0

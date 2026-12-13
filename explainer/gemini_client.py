@@ -41,6 +41,15 @@ def get_api_key() -> str:
     return api_key
 
 
+def load_env_file() -> None:
+    """Load variables (e.g. GEMINI_API_KEY) from a local .env file, if python-dotenv is installed."""
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+    load_dotenv()
+
+
 def create_client(api_key: str) -> Any:
     """Create a Gemini API client using the official google-genai SDK."""
     from google import genai  # Imported lazily so offline tests don't need the SDK.

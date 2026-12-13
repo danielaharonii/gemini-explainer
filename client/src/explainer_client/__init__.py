@@ -1,7 +1,11 @@
 """Python client for the Gemini Explainer Web API."""
 
 from explainer_client.client import DEFAULT_BASE_URL, ExplainerClient
-from explainer_client.errors import ExplainerClientError, UploadNotFoundError
+from explainer_client.errors import (
+    ExplainerClientError,
+    UploadFailedError,
+    UploadNotFoundError,
+)
 from explainer_client.status import Status
 
 __all__ = [
@@ -9,6 +13,7 @@ __all__ = [
     "ExplainerClient",
     "ExplainerClientError",
     "Status",
+    "UploadFailedError",
     "UploadNotFoundError",
 ]
-__version__ = "1.0.0"
+__version__ = "1.1.0"

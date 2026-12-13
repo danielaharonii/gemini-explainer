@@ -28,6 +28,11 @@ uploads/
 outputs/
 logs/
 
+# The SQLite DB file (and its WAL files) - the db/ folder itself holds code
+db/*.db
+db/*.db-wal
+db/*.db-shm
+
 # Editors / OS
 .vscode/
 .idea/

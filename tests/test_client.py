@@ -1,18 +1,38 @@
 """Tests for the Python client against a live Web API server."""
 
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
 
-from explainer_client import ExplainerClient, ExplainerClientError, Status, UploadNotFoundError
-from tests.conftest import DEMO_PPTX, free_port
+from db import Upload, UploadStatus
+from explainer_client import (
+    ExplainerClient,
+    ExplainerClientError,
+    Status,
+    UploadFailedError,
+    UploadNotFoundError,
+)
+from tests.conftest import DEMO_PPTX, free_port, get_upload, set_status
+
+EMAIL = "student@gmail.com"
 
 
 def test_upload_returns_uid(client: ExplainerClient) -> None:
     uid = client.upload(DEMO_PPTX)
 
     assert isinstance(uid, str) and len(uid) == 32
+
+
+def test_upload_with_email(client: ExplainerClient, session_factory: sessionmaker) -> None:
+    uid = client.upload(DEMO_PPTX, email=EMAIL)
+
+    with session_factory() as session:
+        upload = session.scalar(select(Upload).where(Upload.uid == uuid.UUID(uid)))
+        assert upload.user.email == EMAIL
 
 
 def test_upload_of_missing_file_raises(client: ExplainerClient, tmp_path: Path) -> None:
@@ -35,16 +55,33 @@ def test_status_returns_status_object(client: ExplainerClient) -> None:
     status = client.status(uid)
 
     assert isinstance(status, Status)
+    assert status.uid == uid
     assert status.status == "pending" and status.is_pending() and not status.is_done()
     assert status.filename == DEMO_PPTX.name
     assert isinstance(status.timestamp, datetime)
-    assert status.explanation is None
+    assert status.finish_time is None and status.explanation is None
 
 
 def test_status_of_unknown_uid_raises(client: ExplainerClient) -> None:
     with pytest.raises(UploadNotFoundError) as error:
         client.status("0" * 32)
     assert error.value.status_code == 404
+
+
+def test_status_by_filename(client: ExplainerClient) -> None:
+    client.upload(DEMO_PPTX, email=EMAIL)
+    latest = client.upload(DEMO_PPTX, email=EMAIL)
+
+    status = client.status_by_filename(DEMO_PPTX.name, EMAIL)
+
+    assert status.uid == latest
+
+
+def test_status_by_unknown_filename_raises(client: ExplainerClient) -> None:
+    client.upload(DEMO_PPTX, email=EMAIL)
+
+    with pytest.raises(UploadNotFoundError):
+        client.status_by_filename("other.pptx", EMAIL)
 
 
 def test_unreachable_server_raises() -> None:
@@ -60,16 +97,28 @@ def test_wait_until_done_times_out(client: ExplainerClient) -> None:
         client.wait_until_done(uid, timeout=0.3, poll_interval=0.1)
 
 
+def test_wait_until_done_raises_when_upload_failed(client: ExplainerClient, session_factory: sessionmaker) -> None:
+    uid = client.upload(DEMO_PPTX)
+    set_status(session_factory, get_upload(session_factory, uid).uid, UploadStatus.FAILED, error="Broken file")
+
+    with pytest.raises(UploadFailedError, match="Broken file"):
+        client.wait_until_done(uid, timeout=5, poll_interval=0.1)
+
+
 def test_status_from_dict() -> None:
     status = Status.from_dict({
+        "uid": "abc",
         "status": "done",
         "filename": "a.pptx",
         "timestamp": "2026-12-13T09:40:05+00:00",
+        "finish_time": "2026-12-13T09:40:09+00:00",
+        "error": None,
         "explanation": [{"slide_number": 1}],
     })
 
-    assert status.is_done() and not status.is_pending()
+    assert status.is_done() and status.is_finished() and not status.is_pending()
     assert status.timestamp == datetime(2026, 12, 13, 9, 40, 5, tzinfo=timezone.utc)
+    assert status.finish_time == datetime(2026, 12, 13, 9, 40, 9, tzinfo=timezone.utc)
     assert status.explanation == [{"slide_number": 1}]
 
 

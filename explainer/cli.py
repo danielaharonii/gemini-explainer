@@ -7,7 +7,6 @@ import os
 import sys
 from pathlib import Path
 
-from explainer import config
 from explainer.gemini_client import (
     DEFAULT_MODEL,
     MODEL_ENV_VAR,
@@ -15,6 +14,7 @@ from explainer.gemini_client import (
     GeminiExplainer,
     create_client,
     get_api_key,
+    load_env_file,
 )
 from explainer.pipeline import explain_presentation
 
@@ -84,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     """Entry point. Returns a process exit code."""
     args = build_parser().parse_args(argv)
     configure_logging(args.verbose)
-    config.load_env_file()
+    load_env_file()
 
     try:
         explainer = GeminiExplainer(
