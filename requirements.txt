@@ -1,4 +1,10 @@
+# Explainer
 google-genai>=1.0.0
 python-pptx>=1.0.0
 python-dotenv>=1.0.0
+
+# Web API
+flask>=3.0
+
+# Tests
 pytest>=8.0.0
