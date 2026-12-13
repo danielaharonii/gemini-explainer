@@ -1,37 +1,40 @@
-"""Tests for the Web API endpoints, using Flask's test client."""
+"""Tests for the Web API endpoints, using Flask's test client and a test DB."""
 
 import io
 import json
-import re
 import uuid
-from pathlib import Path
 
 import pytest
 from flask.testing import FlaskClient
+from sqlalchemy import func, select
+from sqlalchemy.orm import sessionmaker
 
-from tests.conftest import DEMO_PPTX, SystemDirs
+from db import Upload, UploadStatus, User
+from tests.conftest import DEMO_PPTX, SystemDirs, add_upload, get_upload, set_status
 from web_api.app import create_app
-
-STORED_NAME = re.compile(r"^(\d{8}T\d{6}Z)_([0-9a-f]{32})_(.+)$")
 
 
 @pytest.fixture
-def api(system_dirs: SystemDirs) -> FlaskClient:
-    return create_app(system_dirs.uploads, system_dirs.outputs).test_client()
+def api(session_factory: sessionmaker) -> FlaskClient:
+    return create_app(session_factory).test_client()
 
 
-def post_file(api: FlaskClient, content: bytes, filename: str):
-    return api.post("/upload", data={"file": (io.BytesIO(content), filename)}, content_type="multipart/form-data")
+def post_file(api: FlaskClient, content: bytes, filename: str, email: str | None = None):
+    data = {"file": (io.BytesIO(content), filename)}
+    if email is not None:
+        data["email"] = email
+    return api.post("/upload", data=data, content_type="multipart/form-data")
 
 
-def upload_demo(api: FlaskClient, filename: str = "lecture_1.pptx") -> str:
-    response = post_file(api, DEMO_PPTX.read_bytes(), filename)
-    assert response.status_code == 201
+def upload_demo(api: FlaskClient, filename: str = "lecture.pptx", email: str | None = None) -> str:
+    response = post_file(api, DEMO_PPTX.read_bytes(), filename, email)
+    assert response.status_code == 201, response.get_json()
     return response.get_json()["uid"]
 
 
-def stored_files(folder: Path) -> list[Path]:
-    return list(folder.iterdir())
+def count(session_factory: sessionmaker, model: type) -> int:
+    with session_factory() as session:
+        return session.scalar(select(func.count()).select_from(model))
 
 
 # --- Upload -------------------------------------------------------------------------------------
@@ -45,22 +48,42 @@ def test_upload_returns_uid(api: FlaskClient) -> None:
     assert uuid.UUID(body["uid"]).hex == body["uid"]
 
 
-def test_upload_saves_file_with_timestamp_uid_and_original_name(api: FlaskClient, system_dirs: SystemDirs) -> None:
+def test_upload_is_saved_in_db_and_file_named_by_uid(
+    api: FlaskClient, session_factory: sessionmaker, system_dirs: SystemDirs
+) -> None:
     uid = upload_demo(api, "lecture_1.pptx")
 
-    [saved] = stored_files(system_dirs.uploads)
-    match = STORED_NAME.match(saved.name)
-    assert match, saved.name
-    assert match.group(2) == uid
-    assert match.group(3) == "lecture_1.pptx"
-    assert saved.read_bytes() == DEMO_PPTX.read_bytes()
+    upload = get_upload(session_factory, uid)
+    assert upload.filename == "lecture_1.pptx"
+    assert upload.status == UploadStatus.PENDING
+    assert upload.upload_time is not None and upload.finish_time is None
+    assert [path.name for path in system_dirs.uploads.iterdir()] == [f"{uid}.pptx"]
+    assert upload.upload_path.read_bytes() == DEMO_PPTX.read_bytes()
 
 
-def test_each_upload_gets_its_own_uid(api: FlaskClient, system_dirs: SystemDirs) -> None:
-    first, second = upload_demo(api, "same.pptx"), upload_demo(api, "same.pptx")
+def test_upload_without_email_is_anonymous(api: FlaskClient, session_factory: sessionmaker) -> None:
+    uid = upload_demo(api)
 
-    assert first != second
-    assert len(stored_files(system_dirs.uploads)) == 2
+    assert get_upload(session_factory, uid).user_id is None
+    assert count(session_factory, User) == 0
+
+
+def test_upload_with_email_creates_user(api: FlaskClient, session_factory: sessionmaker) -> None:
+    uid = upload_demo(api, email="  Student@Gmail.com ")
+
+    with session_factory() as session:
+        upload = session.scalar(select(Upload).where(Upload.uid == uuid.UUID(uid)))
+        assert upload.user.email == "student@gmail.com"
+
+
+def test_uploads_with_same_email_share_one_user(api: FlaskClient, session_factory: sessionmaker) -> None:
+    upload_demo(api, "a.pptx", email="student@gmail.com")
+    upload_demo(api, "b.pptx", email="STUDENT@gmail.com")
+
+    assert count(session_factory, User) == 1
+    with session_factory() as session:
+        user = session.scalar(select(User))
+        assert sorted(upload.filename for upload in user.uploads) == ["a.pptx", "b.pptx"]
 
 
 def test_upload_without_file_is_rejected(api: FlaskClient) -> None:
@@ -71,29 +94,32 @@ def test_upload_without_file_is_rejected(api: FlaskClient) -> None:
 
 
 @pytest.mark.parametrize("filename", ["notes.txt", "slides.ppt", "pptx"])
-def test_upload_rejects_non_pptx_files(api: FlaskClient, system_dirs: SystemDirs, filename: str) -> None:
+def test_upload_rejects_non_pptx_files(
+    api: FlaskClient, session_factory: sessionmaker, system_dirs: SystemDirs, filename: str
+) -> None:
     response = post_file(api, b"content", filename)
 
     assert response.status_code == 400
-    assert stored_files(system_dirs.uploads) == []
+    assert list(system_dirs.uploads.iterdir()) == []
+    assert count(session_factory, Upload) == 0
 
 
-def test_upload_rejects_empty_file(api: FlaskClient, system_dirs: SystemDirs) -> None:
-    response = post_file(api, b"", "empty.pptx")
+def test_upload_rejects_empty_file(api: FlaskClient, session_factory: sessionmaker, system_dirs: SystemDirs) -> None:
+    response = post_file(api, b"", "empty.pptx", email="student@gmail.com")
 
     assert response.status_code == 400
-    assert stored_files(system_dirs.uploads) == []
+    assert list(system_dirs.uploads.iterdir()) == []
+    assert count(session_factory, Upload) == 0
+    assert count(session_factory, User) == 0
 
 
-def test_upload_strips_directories_and_keeps_hebrew_names(api: FlaskClient, system_dirs: SystemDirs) -> None:
+def test_upload_cleans_filename(api: FlaskClient, session_factory: sessionmaker) -> None:
     uid = upload_demo(api, "../../secret/הרצאה 1.pptx")
 
-    [saved] = stored_files(system_dirs.uploads)
-    assert saved.parent == system_dirs.uploads
-    assert api.get(f"/status/{uid}").get_json()["filename"] == "הרצאה 1.pptx"
+    assert get_upload(session_factory, uid).filename == "הרצאה 1.pptx"
 
 
-# --- Status -------------------------------------------------------------------------------------
+# --- Status by UID ------------------------------------------------------------------------------
 
 def test_status_is_pending_right_after_upload(api: FlaskClient) -> None:
     uid = upload_demo(api, "lecture.pptx")
@@ -102,22 +128,45 @@ def test_status_is_pending_right_after_upload(api: FlaskClient) -> None:
 
     assert response.status_code == 200
     body = response.get_json()
+    assert body["uid"] == uid
     assert body["status"] == "pending"
     assert body["filename"] == "lecture.pptx"
-    assert body["explanation"] is None
     assert body["timestamp"].endswith("+00:00")
+    assert body["finish_time"] is None
+    assert body["error"] is None
+    assert body["explanation"] is None
 
 
-def test_status_is_done_once_output_exists(api: FlaskClient, system_dirs: SystemDirs) -> None:
-    uid = upload_demo(api, "lecture.pptx")
-    [saved] = stored_files(system_dirs.uploads)
-    output = [{"slide_number": 1, "explanation": "Hello"}]
-    (system_dirs.outputs / f"{saved.stem}.json").write_text(json.dumps(output), encoding="utf-8")
+def test_status_while_processing(api: FlaskClient, session_factory: sessionmaker) -> None:
+    upload = add_upload(session_factory)
+    set_status(session_factory, upload.uid, UploadStatus.PROCESSING)
 
-    body = api.get(f"/status/{uid}").get_json()
+    assert api.get(f"/status/{upload.uid.hex}").get_json()["status"] == "processing"
+
+
+def test_status_when_done_reads_explanation_from_file(api: FlaskClient, session_factory: sessionmaker) -> None:
+    upload = add_upload(session_factory)
+    explanation = [{"slide_number": 1, "explanation": "Hello"}]
+    upload.output_path.write_text(json.dumps(explanation), encoding="utf-8")
+    set_status(session_factory, upload.uid, UploadStatus.DONE)
+
+    body = api.get(f"/status/{upload.uid.hex}").get_json()
 
     assert body["status"] == "done"
-    assert body["explanation"] == output  # Parsed JSON, not the file itself.
+    assert body["explanation"] == explanation
+    assert body["finish_time"] is not None
+
+
+def test_status_when_failed_shows_error(api: FlaskClient, session_factory: sessionmaker) -> None:
+    upload = add_upload(session_factory)
+    set_status(session_factory, upload.uid, UploadStatus.FAILED, error="Gemini quota exceeded")
+
+    body = api.get(f"/status/{upload.uid.hex}").get_json()
+
+    assert body["status"] == "failed"
+    assert body["error"] == "Gemini quota exceeded"
+    assert body["finish_time"] is not None
+    assert body["explanation"] is None
 
 
 def test_status_accepts_uid_as_query_parameter(api: FlaskClient) -> None:
@@ -128,20 +177,47 @@ def test_status_accepts_uid_as_query_parameter(api: FlaskClient) -> None:
 
 @pytest.mark.parametrize("uid", [uuid.uuid4().hex, "not-a-uid", "../../etc", "*"])
 def test_status_of_unknown_uid_is_404(api: FlaskClient, uid: str) -> None:
-    upload_demo(api)  # Make sure a wildcard-like UID can't match an existing upload.
+    upload_demo(api)
 
     response = api.get("/status", query_string={"uid": uid})
 
     assert response.status_code == 404
-    assert response.get_json() == {"status": "not found", "filename": None, "timestamp": None, "explanation": None}
+    body = response.get_json()
+    assert body["status"] == "not found"
+    assert body["uid"] is None and body["filename"] is None and body["explanation"] is None
 
 
-def test_status_of_unknown_uid_in_path_is_404(api: FlaskClient) -> None:
-    response = api.get(f"/status/{uuid.uuid4().hex}")
+# --- Status by filename + email -----------------------------------------------------------------
+
+def test_status_by_filename_returns_latest_upload(api: FlaskClient) -> None:
+    upload_demo(api, "lecture.pptx", email="student@gmail.com")
+    latest = upload_demo(api, "lecture.pptx", email="student@gmail.com")
+    upload_demo(api, "other.pptx", email="student@gmail.com")
+
+    response = api.get("/status", query_string={"filename": "lecture.pptx", "email": "Student@gmail.com"})
+
+    assert response.status_code == 200
+    assert response.get_json()["uid"] == latest
+
+
+def test_status_by_filename_only_searches_that_users_uploads(api: FlaskClient) -> None:
+    upload_demo(api, "lecture.pptx", email="someone.else@gmail.com")
+    upload_demo(api, "lecture.pptx")  # Anonymous.
+
+    response = api.get("/status", query_string={"filename": "lecture.pptx", "email": "student@gmail.com"})
 
     assert response.status_code == 404
-    assert response.get_json()["status"] == "not found"
 
+
+@pytest.mark.parametrize("query", [{}, {"filename": "lecture.pptx"}, {"email": "student@gmail.com"}])
+def test_status_without_enough_parameters_is_400(api: FlaskClient, query: dict) -> None:
+    response = api.get("/status", query_string=query)
+
+    assert response.status_code == 400
+    assert "error" in response.get_json()
+
+
+# --- Misc ---------------------------------------------------------------------------------------
 
 def test_unknown_route_returns_json_error(api: FlaskClient) -> None:
     response = api.get("/nope")

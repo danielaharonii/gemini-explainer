@@ -1,10 +1,10 @@
 """Shared pytest fixtures.
 
-Fixtures for the stage-2 system run each component in the background:
+Every test gets its own temporary DB file and uploads / outputs / logs folders.
+Fixtures for the system run each component in the background:
 - ``web_api_url`` serves the Flask app on a free port in a background thread.
 - ``running_explainer`` runs the Explainer service loop in a background thread,
   with Gemini replaced by a fake so the tests run offline.
-Every test gets its own temporary uploads/outputs/logs folders.
 """
 
 import asyncio
@@ -12,14 +12,18 @@ import logging
 import shutil
 import socket
 import threading
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Iterator
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
 from werkzeug.serving import make_server
 
+from db import Upload, UploadStatus, User, config, create_db_engine, create_session_factory, create_tables
 from explainer.gemini_client import GeminiExplainer
 from explainer.service import ExplainerService
 from explainer_client import ExplainerClient
@@ -35,11 +39,11 @@ class FakeModels:
 
     def __init__(self, failures: dict[str, Exception] | None = None) -> None:
         self.prompts: list[str] = []
-        self._failures = failures or {}
+        self.failures = failures or {}
 
     async def generate_content(self, model: str, contents: str, config: dict) -> SimpleNamespace:
         self.prompts.append(contents)
-        for marker, error in self._failures.items():
+        for marker, error in self.failures.items():
             if marker in contents:
                 raise error
         return SimpleNamespace(text=f"Explanation for: {contents.splitlines()[-1]}")
@@ -59,11 +63,52 @@ def free_port() -> int:
 
 @dataclass(frozen=True)
 class SystemDirs:
-    """The folders shared by the components, isolated per test."""
+    """The DB file and folders shared by the components, isolated per test."""
 
+    db: Path
     uploads: Path
     outputs: Path
     logs: Path
+
+
+def add_upload(
+    session_factory: sessionmaker,
+    filename: str = "lecture.pptx",
+    email: str | None = None,
+    with_file: bool = True,
+) -> Upload:
+    """Create a pending upload directly in the DB (and its file), the way the Web API does."""
+    with session_factory() as session:
+        user = None
+        if email:
+            user = session.scalar(select(User).where(User.email == email)) or User(email=email)
+        upload = Upload(uid=uuid.uuid4(), filename=filename, user=user)
+        session.add(upload)
+        session.commit()
+    if with_file:
+        upload.upload_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(DEMO_PPTX, upload.upload_path)
+    return upload
+
+
+def get_upload(session_factory: sessionmaker, uid: uuid.UUID | str) -> Upload | None:
+    """Read an upload fresh from the DB."""
+    uid = uid if isinstance(uid, uuid.UUID) else uuid.UUID(uid)
+    with session_factory() as session:
+        return session.scalar(select(Upload).where(Upload.uid == uid))
+
+
+def set_status(session_factory: sessionmaker, uid: uuid.UUID, status: UploadStatus, error: str | None = None) -> None:
+    """Move an upload to a finished status, as the Explainer would."""
+    with session_factory() as session:
+        upload = session.scalars(select(Upload).where(Upload.uid == uid)).one()
+        if status == UploadStatus.DONE:
+            upload.mark_done()
+        elif status == UploadStatus.FAILED:
+            upload.mark_failed(error or "Something went wrong")
+        else:
+            upload.status = status
+        session.commit()
 
 
 @pytest.fixture
@@ -75,12 +120,30 @@ def demo_pptx(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def system_dirs(tmp_path: Path) -> SystemDirs:
-    """Empty uploads / outputs / logs folders for one test."""
-    dirs = SystemDirs(uploads=tmp_path / "uploads", outputs=tmp_path / "outputs", logs=tmp_path / "logs")
+def system_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SystemDirs:
+    """A fresh DB path and empty uploads / outputs / logs folders, used by all the code in this test."""
+    dirs = SystemDirs(
+        db=tmp_path / "db" / "test.db",
+        uploads=tmp_path / "uploads",
+        outputs=tmp_path / "outputs",
+        logs=tmp_path / "logs",
+    )
     for folder in (dirs.uploads, dirs.outputs, dirs.logs):
         folder.mkdir()
+    monkeypatch.setenv(config.DB_PATH_ENV_VAR, str(dirs.db))
+    monkeypatch.setenv(config.UPLOADS_DIR_ENV_VAR, str(dirs.uploads))
+    monkeypatch.setenv(config.OUTPUTS_DIR_ENV_VAR, str(dirs.outputs))
+    monkeypatch.setenv(config.LOGS_DIR_ENV_VAR, str(dirs.logs))
     return dirs
+
+
+@pytest.fixture
+def session_factory(system_dirs: SystemDirs) -> Iterator[sessionmaker]:
+    """Sessions for a new, empty test DB with all the tables."""
+    engine = create_db_engine(system_dirs.db)
+    create_tables(engine)
+    yield create_session_factory(engine)
+    engine.dispose()  # Release the DB file (needed on Windows to delete it).
 
 
 @pytest.fixture
@@ -97,9 +160,9 @@ def restore_logging() -> Iterator[None]:
 
 
 @pytest.fixture
-def web_api_url(system_dirs: SystemDirs) -> Iterator[str]:
+def web_api_url(session_factory: sessionmaker) -> Iterator[str]:
     """Run the Web API on a free port in a background thread; yields its base URL."""
-    app = create_app(system_dirs.uploads, system_dirs.outputs)
+    app = create_app(session_factory)
     server = make_server("127.0.0.1", 0, app, threaded=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -122,10 +185,10 @@ def fake_gemini() -> SimpleNamespace:
 
 
 @pytest.fixture
-def explainer_service(system_dirs: SystemDirs, fake_gemini: SimpleNamespace) -> ExplainerService:
-    """An Explainer service wired to the test folders and a fake Gemini (not started)."""
+def explainer_service(session_factory: sessionmaker, fake_gemini: SimpleNamespace) -> ExplainerService:
+    """An Explainer service wired to the test DB and a fake Gemini (not started)."""
     explainer = GeminiExplainer(fake_gemini, max_retries=0)
-    return ExplainerService(explainer, system_dirs.uploads, system_dirs.outputs, poll_interval=0.1)
+    return ExplainerService(explainer, session_factory, poll_interval=0.1)
 
 
 @pytest.fixture

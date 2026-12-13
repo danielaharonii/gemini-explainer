@@ -63,7 +63,7 @@ def test_cli_creates_json_with_fake_gemini(
 
 def test_cli_fails_cleanly_without_api_key(demo_pptx: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.setattr(cli.config, "load_env_file", lambda: None)
+    monkeypatch.setattr(cli, "load_env_file", lambda: None)
 
     assert cli.main([str(demo_pptx)]) == 1
     assert not demo_pptx.with_suffix(".json").exists()

@@ -1,125 +1,161 @@
-"""Tests for the Explainer service that watches the uploads folder."""
+"""Tests for the Explainer service, which takes its work from the DB."""
 
 import asyncio
 import json
-import logging
-import shutil
-from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+from sqlalchemy.orm import sessionmaker
+
+from db import UploadStatus
+from explainer import service as service_module
 from explainer.logging_setup import configure_logging
-from explainer.service import ExplainerService, parse_upload
-from tests.conftest import DEMO_PPTX, DEMO_TEXT_SLIDES, SystemDirs
-from web_api.storage import UploadStore
-
-UID = "0123456789abcdef0123456789abcdef"
-
-
-def drop_upload(uploads: Path, original_name: str = "lecture.pptx", uid: str = UID) -> Path:
-    """Put a file in the uploads folder the way the Web API names it."""
-    path = uploads / f"20261213T094005Z_{uid}_{original_name}"
-    shutil.copy(DEMO_PPTX, path)
-    return path
+from explainer.service import ExplainerService
+from tests.conftest import DEMO_TEXT_SLIDES, SystemDirs, add_upload, get_upload, set_status
 
 
 def run_once(service: ExplainerService) -> int:
     return asyncio.run(service.run_once())
 
 
-def test_processes_new_upload(explainer_service: ExplainerService, system_dirs: SystemDirs) -> None:
-    upload = drop_upload(system_dirs.uploads)
+def test_processes_pending_upload(explainer_service: ExplainerService, session_factory: sessionmaker) -> None:
+    upload = add_upload(session_factory)
 
     assert run_once(explainer_service) == 1
 
-    output = system_dirs.outputs / f"{upload.stem}.json"
-    explanations = json.loads(output.read_text(encoding="utf-8"))
+    stored = get_upload(session_factory, upload.uid)
+    assert stored.status == UploadStatus.DONE
+    assert stored.finish_time is not None and stored.finish_time >= stored.upload_time
+    assert stored.error_message is None
+    explanations = json.loads(stored.output_path.read_text(encoding="utf-8"))
     assert len(explanations) == DEMO_TEXT_SLIDES
-    assert all(entry["explanation"] for entry in explanations)
 
 
-def test_only_processes_new_files(
-    explainer_service: ExplainerService, system_dirs: SystemDirs, fake_gemini: SimpleNamespace
+def test_output_file_is_named_by_uid(
+    explainer_service: ExplainerService, session_factory: sessionmaker, system_dirs: SystemDirs
 ) -> None:
-    drop_upload(system_dirs.uploads)
+    upload = add_upload(session_factory, filename="My Lecture.pptx")
+
+    run_once(explainer_service)
+
+    assert [path.name for path in system_dirs.outputs.iterdir()] == [f"{upload.uid.hex}.json"]
+
+
+def test_only_processes_pending_uploads(
+    explainer_service: ExplainerService, session_factory: sessionmaker, fake_gemini: SimpleNamespace
+) -> None:
+    done = add_upload(session_factory, filename="done.pptx")
+    failed = add_upload(session_factory, filename="failed.pptx")
+    set_status(session_factory, done.uid, UploadStatus.DONE)
+    set_status(session_factory, failed.uid, UploadStatus.FAILED, error="old error")
+
+    assert run_once(explainer_service) == 0
+    assert fake_gemini.aio.models.prompts == []
+
+
+def test_does_not_process_the_same_upload_twice(
+    explainer_service: ExplainerService, session_factory: sessionmaker, fake_gemini: SimpleNamespace
+) -> None:
+    add_upload(session_factory)
     run_once(explainer_service)
     requests_after_first_run = len(fake_gemini.aio.models.prompts)
 
     assert run_once(explainer_service) == 0
     assert len(fake_gemini.aio.models.prompts) == requests_after_first_run
 
-    drop_upload(system_dirs.uploads, uid="f" * 32)
+    add_upload(session_factory, filename="new.pptx")
     assert run_once(explainer_service) == 1
 
 
-def test_skips_uploads_that_already_have_output(
-    explainer_service: ExplainerService, system_dirs: SystemDirs, fake_gemini: SimpleNamespace
+def test_status_is_processing_while_explaining(
+    explainer_service: ExplainerService, session_factory: sessionmaker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    upload = drop_upload(system_dirs.uploads)
-    (system_dirs.outputs / f"{upload.stem}.json").write_text("[]", encoding="utf-8")
+    upload = add_upload(session_factory)
+    seen_statuses = []
+    real_explain = service_module.explain_to_file
 
-    assert run_once(explainer_service) == 0
-    assert fake_gemini.aio.models.prompts == []
+    async def spy(*args, **kwargs):
+        seen_statuses.append(get_upload(session_factory, upload.uid).status)
+        return await real_explain(*args, **kwargs)
 
-
-def test_ignores_temporary_and_non_pptx_files(explainer_service: ExplainerService, system_dirs: SystemDirs) -> None:
-    (system_dirs.uploads / f".20261213T094005Z_{UID}_x.pptx.part").write_bytes(b"partial")
-    (system_dirs.uploads / "readme.txt").write_text("not a presentation")
-
-    assert explainer_service.find_new_uploads() == []
-
-
-def test_broken_upload_is_logged_and_not_retried(
-    explainer_service: ExplainerService, system_dirs: SystemDirs, caplog
-) -> None:
-    broken = system_dirs.uploads / f"20261213T094005Z_{UID}_broken.pptx"
-    broken.write_bytes(b"this is not a real pptx")
-    good = drop_upload(system_dirs.uploads, uid="f" * 32)
-
-    with caplog.at_level(logging.ERROR):
-        assert run_once(explainer_service) == 1
-    assert "Failed to process upload" in caplog.text
-    assert (system_dirs.outputs / f"{good.stem}.json").exists()
-    assert explainer_service.find_new_uploads() == []  # The broken file is not retried.
-
-
-def test_prompt_uses_original_presentation_name(
-    explainer_service: ExplainerService, system_dirs: SystemDirs, fake_gemini: SimpleNamespace
-) -> None:
-    drop_upload(system_dirs.uploads, original_name="Recursion_lecture.pptx")
+    monkeypatch.setattr(service_module, "explain_to_file", spy)
     run_once(explainer_service)
 
-    assert all("Presentation: Recursion_lecture\n" in prompt for prompt in fake_gemini.aio.models.prompts)
+    assert seen_statuses == [UploadStatus.PROCESSING]
 
 
-def test_parse_upload() -> None:
-    upload = parse_upload(Path(f"20261213T094005Z_{UID}_my_lecture.pptx"))
+def test_broken_file_fails_with_error_message(
+    explainer_service: ExplainerService, session_factory: sessionmaker
+) -> None:
+    broken = add_upload(session_factory, filename="broken.pptx", with_file=False)
+    broken.upload_path.write_bytes(b"this is not a real pptx")
+    good = add_upload(session_factory, filename="good.pptx")
 
-    assert upload.uid == UID
-    assert upload.original_name == "my_lecture.pptx"
-    assert upload.timestamp == datetime(2026, 12, 13, 9, 40, 5, tzinfo=timezone.utc)
+    assert run_once(explainer_service) == 1
+
+    stored = get_upload(session_factory, broken.uid)
+    assert stored.status == UploadStatus.FAILED
+    assert stored.error_message and stored.finish_time is not None
+    assert get_upload(session_factory, good.uid).status == UploadStatus.DONE
+    assert explainer_service.find_pending_uploads() == []  # The failed upload is not retried.
 
 
-def test_output_naming_matches_web_api(explainer_service: ExplainerService, system_dirs: SystemDirs) -> None:
-    """The Web API must look for the output exactly where the Explainer writes it."""
-    upload_path = drop_upload(system_dirs.uploads)
-    upload = UploadStore(system_dirs.uploads, system_dirs.outputs).find(UID)
+def test_missing_file_fails(explainer_service: ExplainerService, session_factory: sessionmaker) -> None:
+    upload = add_upload(session_factory, with_file=False)
 
-    assert upload is not None
-    assert UploadStore(system_dirs.uploads, system_dirs.outputs).output_path(upload) == \
-        explainer_service.output_path_for(upload_path)
+    run_once(explainer_service)
+
+    stored = get_upload(session_factory, upload.uid)
+    assert stored.status == UploadStatus.FAILED
+    assert "not found" in stored.error_message
+
+
+def test_fails_when_every_slide_fails(explainer_service: ExplainerService, session_factory: sessionmaker,
+                                      fake_gemini: SimpleNamespace) -> None:
+    fake_gemini.aio.models.failures["Slide"] = RuntimeError("API key not valid")
+    upload = add_upload(session_factory)
+
+    run_once(explainer_service)
+
+    stored = get_upload(session_factory, upload.uid)
+    assert stored.status == UploadStatus.FAILED
+    assert "API key not valid" in stored.error_message
+
+
+def test_done_when_only_some_slides_fail(explainer_service: ExplainerService, session_factory: sessionmaker,
+                                         fake_gemini: SimpleNamespace) -> None:
+    fake_gemini.aio.models.failures["Big-O"] = RuntimeError("boom")
+    upload = add_upload(session_factory)
+
+    run_once(explainer_service)
+
+    stored = get_upload(session_factory, upload.uid)
+    assert stored.status == UploadStatus.DONE
+    errors = [slide["error"] for slide in stored.load_explanation()]
+    assert sum(error is not None for error in errors) == 1
+
+
+def test_recovers_uploads_interrupted_during_processing(
+    explainer_service: ExplainerService, session_factory: sessionmaker
+) -> None:
+    upload = add_upload(session_factory)
+    set_status(session_factory, upload.uid, UploadStatus.PROCESSING)
+
+    assert explainer_service.recover_interrupted_uploads() == 1
+    assert get_upload(session_factory, upload.uid).status == UploadStatus.PENDING
 
 
 def test_writes_log_file(
-    explainer_service: ExplainerService, system_dirs: SystemDirs, restore_logging: None
+    explainer_service: ExplainerService, session_factory: sessionmaker, system_dirs: SystemDirs,
+    restore_logging: None,
 ) -> None:
     handlers = configure_logging(system_dirs.logs)
-    drop_upload(system_dirs.uploads)
+    upload = add_upload(session_factory)
 
     run_once(explainer_service)
     for handler in handlers:
         handler.flush()
 
     log_text = (system_dirs.logs / "explainer" / "explainer.log").read_text(encoding="utf-8")
-    assert f"Processing upload uid={UID}" in log_text
-    assert f"Finished upload uid={UID}" in log_text
+    assert f"Processing upload uid={upload.uid.hex}" in log_text
+    assert f"Finished upload uid={upload.uid.hex}" in log_text

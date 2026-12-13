@@ -2,8 +2,9 @@
 
 1. Start the Web API.
 2. Start the Explainer.
-3. Upload the demo presentation with the Python client.
-4. Check its status with the Python client, until the explanation is ready.
+3. Upload the demo presentation with the Python client (with an email).
+4. Check its status with the Python client, until the explanation is ready -
+   by UID and by filename + email.
 
 ``test_end_to_end_with_real_processes`` starts the Web API and the Explainer as
 two separate processes (exactly as a user would) and uses the real Gemini API.
@@ -22,12 +23,14 @@ from typing import Iterator
 
 import pytest
 
+from db import create_db_engine, create_tables
 from explainer.service import ExplainerService
 from explainer_client import ExplainerClient, ExplainerClientError
 from tests.conftest import DEMO_PPTX, DEMO_TEXT_SLIDES, PROJECT_ROOT, SystemDirs, free_port
 
 STARTUP_TIMEOUT = 15
 PROCESSING_TIMEOUT = 180
+EMAIL = "gemini.explainer.test@gmail.com"
 
 
 def _assert_explained(status, expected_filename: str) -> None:
@@ -37,14 +40,23 @@ def _assert_explained(status, expected_filename: str) -> None:
     assert all(slide["explanation"] for slide in status.explanation)
 
 
-def test_end_to_end_with_fake_gemini(client: ExplainerClient, running_explainer: ExplainerService) -> None:
-    uid = client.upload(DEMO_PPTX)
+def _run_through(client: ExplainerClient, processing_timeout: float, poll_interval: float) -> None:
+    """Upload the demo presentation and follow it until it is explained."""
+    uid = client.upload(DEMO_PPTX, email=EMAIL)
 
     status = client.status(uid)
-    assert status.status in {"pending", "done"}
+    assert status.status in {"pending", "processing", "done"}
 
-    final_status = client.wait_until_done(uid, timeout=10, poll_interval=0.1)
+    final_status = client.wait_until_done(uid, timeout=processing_timeout, poll_interval=poll_interval)
     _assert_explained(final_status, DEMO_PPTX.name)
+    assert final_status.finish_time >= final_status.timestamp
+
+    by_filename = client.status_by_filename(DEMO_PPTX.name, EMAIL)
+    assert by_filename.uid == uid and by_filename.is_done()
+
+
+def test_end_to_end_with_fake_gemini(client: ExplainerClient, running_explainer: ExplainerService) -> None:
+    _run_through(client, processing_timeout=10, poll_interval=0.1)
 
 
 # --- Real processes -----------------------------------------------------------------------------
@@ -77,10 +89,14 @@ def system_processes(system_dirs: SystemDirs, tmp_path: Path) -> Iterator[Explai
     The processes run from a different working directory than the project, to make
     sure both still use the same shared folders.
     """
+    engine = create_db_engine(system_dirs.db)  # Create the tables first, like `python -m db.init_db`.
+    create_tables(engine)
+    engine.dispose()
     port = free_port()
     env = {
         **os.environ,
         "PYTHONPATH": os.pathsep.join(filter(None, [str(PROJECT_ROOT), os.environ.get("PYTHONPATH")])),
+        "GEMINI_EXPLAINER_DB_PATH": str(system_dirs.db),
         "GEMINI_EXPLAINER_UPLOADS_DIR": str(system_dirs.uploads),
         "GEMINI_EXPLAINER_OUTPUTS_DIR": str(system_dirs.outputs),
         "GEMINI_EXPLAINER_LOGS_DIR": str(system_dirs.logs),
@@ -100,13 +116,7 @@ def system_processes(system_dirs: SystemDirs, tmp_path: Path) -> Iterator[Explai
 
 @pytest.mark.skipif(not os.environ.get("GEMINI_API_KEY"), reason="GEMINI_API_KEY is not set")
 def test_end_to_end_with_real_processes(system_processes: ExplainerClient, system_dirs: SystemDirs) -> None:
-    client = system_processes
-
-    uid = client.upload(DEMO_PPTX)
-    assert client.status(uid).status in {"pending", "done"}
-
-    final_status = client.wait_until_done(uid, timeout=PROCESSING_TIMEOUT, poll_interval=1)
-    _assert_explained(final_status, DEMO_PPTX.name)
+    _run_through(system_processes, processing_timeout=PROCESSING_TIMEOUT, poll_interval=1)
 
     # Each component wrote to its own log folder.
     assert (system_dirs.logs / "web_api" / "web_api.log").is_file()
