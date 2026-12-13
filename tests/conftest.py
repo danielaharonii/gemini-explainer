@@ -1,8 +1,16 @@
-"""Shared pytest fixtures."""
+"""Shared pytest fixtures.
+
+Fixtures for the stage-2 system run each component in the background:
+- ``web_api_url`` serves the Flask app on a free port in a background thread.
+- ``running_explainer`` runs the Explainer service loop in a background thread,
+  with Gemini replaced by a fake so the tests run offline.
+Every test gets its own temporary uploads/outputs/logs folders.
+"""
 
 import asyncio
 import logging
 import shutil
+import socket
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,9 +18,12 @@ from types import SimpleNamespace
 from typing import Iterator
 
 import pytest
+from werkzeug.serving import make_server
 
 from explainer.gemini_client import GeminiExplainer
 from explainer.service import ExplainerService
+from explainer_client import ExplainerClient
+from web_api.app import create_app
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEMO_PPTX = PROJECT_ROOT / "demo" / "demo_presentation.pptx"
@@ -37,6 +48,13 @@ class FakeModels:
 def make_fake_client(failures: dict[str, Exception] | None = None) -> SimpleNamespace:
     """A fake google-genai client exposing ``client.aio.models.generate_content``."""
     return SimpleNamespace(aio=SimpleNamespace(models=FakeModels(failures)))
+
+
+def free_port() -> int:
+    """A TCP port that is currently free on localhost."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 @dataclass(frozen=True)
@@ -79,6 +97,25 @@ def restore_logging() -> Iterator[None]:
 
 
 @pytest.fixture
+def web_api_url(system_dirs: SystemDirs) -> Iterator[str]:
+    """Run the Web API on a free port in a background thread; yields its base URL."""
+    app = create_app(system_dirs.uploads, system_dirs.outputs)
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    thread.join(timeout=5)
+
+
+@pytest.fixture
+def client(web_api_url: str) -> Iterator[ExplainerClient]:
+    """A Python client connected to the test Web API."""
+    with ExplainerClient(web_api_url, timeout=10) as api_client:
+        yield api_client
+
+
+@pytest.fixture
 def fake_gemini() -> SimpleNamespace:
     """A fake Gemini client whose ``aio.models.prompts`` records every request."""
     return make_fake_client()
@@ -99,4 +136,3 @@ def running_explainer(explainer_service: ExplainerService) -> Iterator[Explainer
     yield explainer_service
     explainer_service.stop()
     thread.join(timeout=5)
-

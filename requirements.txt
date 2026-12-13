@@ -6,5 +6,8 @@ python-dotenv>=1.0.0
 # Web API
 flask>=3.0
 
+# Python client - installed as a package in editable mode (brings in `requests`)
+-e ./client
+
 # Tests
 pytest>=8.0.0
