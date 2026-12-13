@@ -1,78 +1,113 @@
-"""System tests: run the explainer end to end on the demo presentation.
+"""System tests: an end-to-end run-through of the whole system.
 
-``test_script_creates_json_with_real_gemini`` runs the actual script as a
-separate process and calls the real Gemini API. It needs GEMINI_API_KEY and
-is skipped without it.
+1. Start the Web API.
+2. Start the Explainer.
+3. Upload the demo presentation with the Python client.
+4. Check its status with the Python client, until the explanation is ready.
 
-``test_cli_creates_json_with_fake_gemini`` runs the same CLI flow in-process
-with Gemini replaced by a fake, so the full pipeline is verified offline too.
+``test_end_to_end_with_real_processes`` starts the Web API and the Explainer as
+two separate processes (exactly as a user would) and uses the real Gemini API.
+It needs GEMINI_API_KEY and is skipped without it.
+
+``test_end_to_end_with_fake_gemini`` runs the same flow offline: both components
+run in background threads and Gemini is replaced by a fake.
 """
 
-import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
+from typing import Iterator
 
 import pytest
 
-from explainer import cli
-from tests.conftest import PROJECT_ROOT, make_fake_client
+from explainer.service import ExplainerService
+from explainer_client import ExplainerClient, ExplainerClientError
+from tests.conftest import DEMO_PPTX, DEMO_TEXT_SLIDES, PROJECT_ROOT, SystemDirs, free_port
 
-DEMO_TEXT_SLIDES = 5  # The demo has 6 slides, one of which is empty and must be skipped.
+STARTUP_TIMEOUT = 15
+PROCESSING_TIMEOUT = 180
 
 
-def _assert_valid_output(json_path: Path) -> list[dict]:
-    assert json_path.is_file(), f"Expected output file {json_path}"
-    explanations = json.loads(json_path.read_text(encoding="utf-8"))
-    assert isinstance(explanations, list)
-    assert len(explanations) == DEMO_TEXT_SLIDES
-    return explanations
+def _assert_explained(status, expected_filename: str) -> None:
+    assert status.is_done()
+    assert status.filename == expected_filename
+    assert len(status.explanation) == DEMO_TEXT_SLIDES
+    assert all(slide["explanation"] for slide in status.explanation)
+
+
+def test_end_to_end_with_fake_gemini(client: ExplainerClient, running_explainer: ExplainerService) -> None:
+    uid = client.upload(DEMO_PPTX)
+
+    status = client.status(uid)
+    assert status.status in {"pending", "done"}
+
+    final_status = client.wait_until_done(uid, timeout=10, poll_interval=0.1)
+    _assert_explained(final_status, DEMO_PPTX.name)
+
+
+# --- Real processes -----------------------------------------------------------------------------
+
+def _start(module: str, *args: str, env: dict[str, str], cwd: Path) -> subprocess.Popen:
+    """Start ``python -m <module>`` as a separate process (its logs go to the log files)."""
+    return subprocess.Popen(
+        [sys.executable, "-m", module, *args],
+        cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def _wait_until_up(client: ExplainerClient, process: subprocess.Popen) -> None:
+    deadline = time.monotonic() + STARTUP_TIMEOUT
+    while time.monotonic() < deadline:
+        assert process.poll() is None, "The Web API process exited unexpectedly"
+        try:
+            client.status("0" * 32)
+        except ExplainerClientError as error:
+            if error.status_code == 404:  # The server answered: it's up.
+                return
+        time.sleep(0.2)
+    raise TimeoutError("The Web API did not start in time")
+
+
+@pytest.fixture
+def system_processes(system_dirs: SystemDirs, tmp_path: Path) -> Iterator[ExplainerClient]:
+    """Start the Web API and the Explainer as two separate processes; yield a client for them.
+
+    The processes run from a different working directory than the project, to make
+    sure both still use the same shared folders.
+    """
+    port = free_port()
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(filter(None, [str(PROJECT_ROOT), os.environ.get("PYTHONPATH")])),
+        "GEMINI_EXPLAINER_UPLOADS_DIR": str(system_dirs.uploads),
+        "GEMINI_EXPLAINER_OUTPUTS_DIR": str(system_dirs.outputs),
+        "GEMINI_EXPLAINER_LOGS_DIR": str(system_dirs.logs),
+    }
+    web_api = _start("web_api", "--port", str(port), env=env, cwd=tmp_path)
+    explainer = _start("explainer.service", "--interval", "1", env=env, cwd=tmp_path)
+    client = ExplainerClient(f"http://127.0.0.1:{port}", timeout=10)
+    try:
+        _wait_until_up(client, web_api)
+        yield client
+    finally:
+        client.close()
+        for process in (web_api, explainer):
+            process.terminate()
+            process.wait(timeout=10)
 
 
 @pytest.mark.skipif(not os.environ.get("GEMINI_API_KEY"), reason="GEMINI_API_KEY is not set")
-def test_script_creates_json_with_real_gemini(demo_pptx: Path) -> None:
-    result = subprocess.run(
-        [sys.executable, "-m", "explainer", demo_pptx.name],
-        cwd=demo_pptx.parent,  # Run from the presentation's folder, using a relative path.
-        env={**os.environ, "PYTHONPATH": str(PROJECT_ROOT)},
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
+def test_end_to_end_with_real_processes(system_processes: ExplainerClient, system_dirs: SystemDirs) -> None:
+    client = system_processes
 
-    assert result.returncode == 0, result.stderr
-    explanations = _assert_valid_output(demo_pptx.with_suffix(".json"))
-    assert any(entry["explanation"] for entry in explanations), "No slide was explained"
+    uid = client.upload(DEMO_PPTX)
+    assert client.status(uid).status in {"pending", "done"}
 
+    final_status = client.wait_until_done(uid, timeout=PROCESSING_TIMEOUT, poll_interval=1)
+    _assert_explained(final_status, DEMO_PPTX.name)
 
-def test_cli_creates_json_with_fake_gemini(
-    demo_pptx: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
-) -> None:
-    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
-    monkeypatch.setattr(cli, "create_client", lambda api_key: make_fake_client())
-    monkeypatch.chdir(demo_pptx.parent)
-
-    exit_code = cli.main([demo_pptx.name])
-
-    assert exit_code == 0
-    expected_output = Path("demo_presentation.json")
-    assert capsys.readouterr().out.strip() == str(expected_output)
-    explanations = _assert_valid_output(expected_output)
-    assert all(entry["explanation"] and entry["error"] is None for entry in explanations)
-    assert [entry["slide_number"] for entry in explanations] == [1, 2, 3, 5, 6]
-
-
-def test_cli_fails_cleanly_without_api_key(demo_pptx: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.setattr(cli.config, "load_env_file", lambda: None)
-
-    assert cli.main([str(demo_pptx)]) == 1
-    assert not demo_pptx.with_suffix(".json").exists()
-
-
-def test_cli_fails_cleanly_for_missing_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
-    monkeypatch.setattr(cli, "create_client", lambda api_key: make_fake_client())
-
-    assert cli.main([str(tmp_path / "missing.pptx")]) == 1
+    # Each component wrote to its own log folder.
+    assert (system_dirs.logs / "web_api" / "web_api.log").is_file()
+    assert (system_dirs.logs / "explainer" / "explainer.log").is_file()
