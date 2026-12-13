@@ -23,6 +23,11 @@ htmlcov/
 # Generated output (explanations next to presentations)
 demo/*.json
 
+# Runtime data of the web system (created automatically)
+uploads/
+outputs/
+logs/
+
 # Editors / OS
 .vscode/
 .idea/
