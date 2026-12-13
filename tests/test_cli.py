@@ -1,4 +1,4 @@
-"""System tests: run the explainer end to end on the demo presentation.
+"""Tests for the stage-1 command-line tool (``python -m explainer <file.pptx>``).
 
 ``test_script_creates_json_with_real_gemini`` runs the actual script as a
 separate process and calls the real Gemini API. It needs GEMINI_API_KEY and
@@ -17,9 +17,7 @@ from pathlib import Path
 import pytest
 
 from explainer import cli
-from tests.conftest import PROJECT_ROOT, make_fake_client
-
-DEMO_TEXT_SLIDES = 5  # The demo has 6 slides, one of which is empty and must be skipped.
+from tests.conftest import DEMO_TEXT_SLIDES, PROJECT_ROOT, make_fake_client
 
 
 def _assert_valid_output(json_path: Path) -> list[dict]:
@@ -35,7 +33,7 @@ def test_script_creates_json_with_real_gemini(demo_pptx: Path) -> None:
     result = subprocess.run(
         [sys.executable, "-m", "explainer", demo_pptx.name],
         cwd=demo_pptx.parent,  # Run from the presentation's folder, using a relative path.
-        env={**os.environ, "PYTHONPATH": str(PROJECT_ROOT)},
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(PROJECT_ROOT), os.environ.get("PYTHONPATH")]))},
         capture_output=True,
         text=True,
         timeout=300,
