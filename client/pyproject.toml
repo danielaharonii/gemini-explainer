@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gemini-explainer-client"
+version = "1.0.0"
+description = "Python client for the Gemini Explainer Web API"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Daniel Aharoni" }]
+dependencies = ["requests>=2.28"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
