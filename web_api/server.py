@@ -22,6 +22,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="web_api", description="Run the Gemini Explainer Web API.")
     parser.add_argument("--host", default=DEFAULT_HOST, help=f"interface to listen on (default: {DEFAULT_HOST})")
     parser.add_argument("-p", "--port", type=int, default=DEFAULT_PORT, help=f"port (default: {DEFAULT_PORT})")
+    parser.add_argument(
+        "--skip-email-dns-check", action="store_true",
+        help="only check the format of upload emails, without checking their domain with DNS",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="show debug logging")
     return parser
 
@@ -32,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(config.logs_dir(), args.verbose)
 
     create_tables(engine)
-    app = create_app()
+    app = create_app(check_email_deliverability=not args.skip_email_dns_check)
     logger.info(
         "Web API starting on http://%s:%d (DB=%s, uploads=%s, outputs=%s)",
         args.host, args.port, config.db_path(), config.uploads_dir(), config.outputs_dir(),

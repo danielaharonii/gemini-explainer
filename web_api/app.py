@@ -21,7 +21,7 @@ from sqlalchemy.orm import sessionmaker
 from werkzeug.exceptions import HTTPException
 
 from db import Session, Upload, User
-from web_api.emails import normalize_email
+from web_api.emails import InvalidEmailError, normalize_email, validate_email
 from web_api.files import EmptyFileError, clean_filename, save_file
 
 logger = logging.getLogger("web_api.app")
@@ -91,11 +91,12 @@ def find_latest_upload(session: DBSession, filename: str, email: str) -> Upload 
     return session.scalar(query)
 
 
-def create_app(session_factory: sessionmaker | None = None) -> Flask:
+def create_app(session_factory: sessionmaker | None = None, check_email_deliverability: bool = True) -> Flask:
     """Create the Flask app.
 
     Args:
         session_factory: Creates DB sessions. Defaults to the shared DB.
+        check_email_deliverability: Check with DNS that upload emails can really receive mail.
     """
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024
@@ -114,7 +115,10 @@ def create_app(session_factory: sessionmaker | None = None) -> Flask:
 
         email = request.form.get("email", "").strip() or None
         if email is not None:
-            email = normalize_email(email)
+            try:
+                email = validate_email(email, check_deliverability=check_email_deliverability)
+            except InvalidEmailError as error:
+                return _error(f"Invalid email: {error}", 400)
 
         with session_factory() as session:
             user = get_or_create_user(session, email) if email else None

@@ -8,6 +8,8 @@ python-dotenv>=1.0.0
 
 # Web API
 flask>=3.0
+email-validator>=2.0
+disposable-email-domains
 
 # Python client - installed as a package in editable mode (brings in `requests`)
 -e ./client
