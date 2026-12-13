@@ -1,3 +1,6 @@
+# Database (shared by the Web API and the Explainer)
+sqlalchemy>=2.0
+
 # Explainer
 google-genai>=1.0.0
 python-pptx>=1.0.0
